@@ -6,7 +6,7 @@ version = "0.0"
 requires-python = "~=3.14.0"
 
 dependencies = [
-  "ops[tracing]",
+  "ops[tracing]>=3,<4",
   "pyyaml",
   "lightkube>=0.11",  # observability_libs
   "lightkube-models",  # observability_libs
@@ -30,7 +30,7 @@ dev = [
   "coverage[toml]",
   "deepdiff",
   "validators>=0.21.2",
-  "ops[testing]",
+  "ops[testing]>=3,<4",
   "pytest-interface-tester>0.3",
   # Integration
   "pytest-jubilant",
