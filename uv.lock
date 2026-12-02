@@ -1,5 +1,5 @@
 version = 1
-revision = 5
+revision = 3
 requires-python = "==3.14.*"
 
 [[package]]
@@ -51,8 +51,8 @@ requires-dist = [
     { name = "lightkube", specifier = ">=0.11" },
     { name = "lightkube-models" },
     { name = "observability-clients", marker = "extra == 'dev'" },
-    { name = "ops", extras = ["testing"], marker = "extra == 'dev'" },
-    { name = "ops", extras = ["tracing"] },
+    { name = "ops", extras = ["testing"], marker = "extra == 'dev'", specifier = ">=3,<4" },
+    { name = "ops", extras = ["tracing"], specifier = ">=3,<4" },
     { name = "pydantic", specifier = ">=2" },
     { name = "pyright", marker = "extra == 'dev'", specifier = "<1.1.399" },
     { name = "pytest", marker = "extra == 'dev'" },
@@ -796,16 +796,16 @@ wheels = [
 
 [[package]]
 name = "ops"
-version = "2.23.6"
+version = "3.10.0"
 source = { registry = "https://pypi.org/simple" }
 dependencies = [
     { name = "opentelemetry-api" },
     { name = "pyyaml" },
     { name = "websocket-client" },
 ]
-sdist = { url = "https://files.pythonhosted.org/packages/07/78/eac419ee3d2a5904a9fa250861077b61f9d3a31d7edcb04505ac704596e7/ops-2.23.6.tar.gz", hash = "sha256:03939c2de79fc60df1273484d2b4a45b921f403d4692a95f7b702a756e68a990", size = 539598, upload-time = "2026-10-08T22:53:41.761Z" }
+sdist = { url = "https://files.pythonhosted.org/packages/5f/00/20efda08eae1900457e841054b5ae663b3ae858c700d0f3493244ccc97ce/ops-3.10.0.tar.gz", hash = "sha256:f7cc8fc426bab5c76b29589c3385936f2d37b8701ab7ae65dd47b0f31fa54364", size = 436231, upload-time = "2026-11-20T05:52:52.8Z" }
 wheels = [
-    { url = "https://files.pythonhosted.org/packages/ef/06/f68d22a4342fad0c5fea07b222b811159190b9299d57683bec6b027dba15/ops-2.23.6-py3-none-any.whl", hash = "sha256:cd5c9671c1178e81b5e5d5b09613e23799cfbd5737232e39086eae3b23a0bf6a", size = 191129, upload-time = "2026-10-08T22:53:40.096Z" },
+    { url = "https://files.pythonhosted.org/packages/78/b9/4a3abd0f12873f32d15a9202d555a19062877aa96f50ab81eab9070ec8c4/ops-3.10.0-py3-none-any.whl", hash = "sha256:4bc09721235c9ef3a1a4e258e67dc6129e0ed633236dbcfa63fb8470aaaa999c", size = 225157, upload-time = "2026-11-20T05:52:49.375Z" },
 ]
 
 [package.optional-dependencies]
@@ -818,29 +818,31 @@ tracing = [
 
 [[package]]
 name = "ops-scenario"
-version = "7.23.6"
+version = "8.10.0"
 source = { registry = "https://pypi.org/simple" }
 dependencies = [
     { name = "ops" },
     { name = "pyyaml" },
+    { name = "typing-extensions" },
 ]
-sdist = { url = "https://files.pythonhosted.org/packages/ec/08/ed864a3c1eb902953050c69f7a2933d748a8a8ef042360c9b9996bdd19c7/ops_scenario-7.23.6.tar.gz", hash = "sha256:ef0e4a9f982a95fb00601ca2d897e10a6e30e6b89349f4110d01291c7e153f34", size = 73279, upload-time = "2026-10-08T22:53:40.995Z" }
+sdist = { url = "https://files.pythonhosted.org/packages/a0/e9/eb1ab1fd78ea3d9e42836fe56d1ba8a072fbda201d367c1d8b979e884d95/ops_scenario-8.10.0.tar.gz", hash = "sha256:604a75e975b4975ec0c62002d32caf11ef54f93cd97685e4359643cd3c59bee2", size = 143829, upload-time = "2026-11-20T05:52:53.871Z" }
 wheels = [
-    { url = "https://files.pythonhosted.org/packages/43/e0/80545873680b4d0cf84a2e1e75a855dde8e54105f691f58935f68d59b8ad/ops_scenario-7.23.6-py3-none-any.whl", hash = "sha256:07f13e0edffbe22097e1bae07e219a42a32fff52b7886a9e254e31b2ec93e923", size = 66039, upload-time = "2026-10-08T22:53:39.67Z" },
+    { url = "https://files.pythonhosted.org/packages/b0/45/ef74a975a58eca87160ae239e4d04317ab3cc23fe0559800c74fe5f7a600/ops_scenario-8.10.0-py3-none-any.whl", hash = "sha256:333c21d54fb45654a42d1e2c576db509676f72f9f890db5bf1f576213e43391d", size = 82816, upload-time = "2026-11-20T05:52:50.59Z" },
 ]
 
 [[package]]
 name = "ops-tracing"
-version = "2.23.6"
+version = "3.10.0"
 source = { registry = "https://pypi.org/simple" }
 dependencies = [
+    { name = "opentelemetry-api" },
     { name = "opentelemetry-sdk" },
     { name = "ops" },
     { name = "pydantic" },
 ]
-sdist = { url = "https://files.pythonhosted.org/packages/20/7f/8fe3e5b444a59e4674f0d5d694855807bfdc0220b30e8f135ce95a7a70b7/ops_tracing-2.23.6.tar.gz", hash = "sha256:a22d84e31e7a1ddefe355430d312e95413453db2f0ecd4514cfec4afa6b37b79", size = 28952, upload-time = "2026-10-08T22:53:42.46Z" }
+sdist = { url = "https://files.pythonhosted.org/packages/d5/e2/10f0a92e9206ccfe413769840a09e32e15065efd4d1299715a77e311e8f2/ops_tracing-3.10.0.tar.gz", hash = "sha256:77d9824244c5e585072d1dbbdcf24ba2f2bcda1e6233064a0c935943018c094a", size = 34699, upload-time = "2026-11-20T05:52:54.728Z" }
 wheels = [
-    { url = "https://files.pythonhosted.org/packages/53/ff/a33063dcc14f2b3071fd412716a8c68266748b30f04da263a5988bf557f3/ops_tracing-2.23.6-py3-none-any.whl", hash = "sha256:61fa90aaa018e3ca5fb0d560c5ef1a0381ba457b3fe6d3ea1741ed07bb24e4cf", size = 31384, upload-time = "2026-10-08T22:53:41.196Z" },
+    { url = "https://files.pythonhosted.org/packages/e3/32/73fb8b836a867ea843d8622bc2682f717d843b117bbd3dca535c6506e100/ops_tracing-3.10.0-py3-none-any.whl", hash = "sha256:4ca35dff0e57b8e7b7c75cbd525a04e4d4d377b621af3d0a06520a20a547453d", size = 33476, upload-time = "2026-11-20T05:52:51.671Z" },
 ]
 
 [[package]]
