@@ -5,6 +5,7 @@
 
 import dataclasses
 import json
+from typing import Iterator
 from unittest.mock import patch
 
 import pytest
@@ -159,14 +160,18 @@ def test_an_unchanged_loki_url_keeps_its_log_target(context: Context, base_state
     assert _enabled_locations(state) == {HTTP_URL}
 
 
-def test_https_loki_is_not_forwarded_to_until_the_workload_has_a_ca(
+def test_https_loki_is_not_forwarded_to_until_the_expected_ca_arrives(
     context: Context, base_state: State
 ):
     """Pebble caches its CA pool at its first https request, so it must not make one too early."""
-    # GIVEN loki has TLS, but the workload has no CA yet
+    # GIVEN the charm is related to a CA provider that has not sent its CA yet
+    ca = Relation("receive-ca-cert")
+    state = _with_relations(base_state, ca)
+
+    # WHEN loki is related over https
     relation = _logging_relation_with_url(HTTPS_URL)
     state = context.run(
-        context.on.relation_changed(relation), _with_relations(base_state, relation)
+        context.on.relation_changed(relation), _with_relations(state, relation)
     )
 
     # THEN nothing is forwarded to loki
@@ -177,6 +182,22 @@ def test_https_loki_is_not_forwarded_to_until_the_workload_has_a_ca(
     state = context.run(context.on.relation_changed(ca), _with_relations(state, ca))
 
     # THEN logs are forwarded to loki over https
+    assert _enabled_locations(state) == {HTTPS_URL}
+
+
+def test_https_loki_is_forwarded_to_at_once_when_no_ca_is_expected(
+    context: Context, base_state: State
+):
+    """A loki with a public CA needs no CA from a relation, so there is nothing to wait for."""
+    # GIVEN the charm has no CA relation
+    relation = _logging_relation_with_url(HTTPS_URL)
+
+    # WHEN loki is related over https
+    state = context.run(
+        context.on.relation_changed(relation), _with_relations(base_state, relation)
+    )
+
+    # THEN logs are forwarded to it
     assert _enabled_locations(state) == {HTTPS_URL}
 
 
@@ -198,7 +219,7 @@ OTHER_CA = "-----BEGIN CERTIFICATE-----\n ... OTHER CA ... \n-----END CERTIFICAT
 
 
 @pytest.fixture
-def lasting_workload_state(base_state: State, tmp_path) -> State:
+def lasting_workload_state(base_state: State, tmp_path) -> Iterator[State]:
     """`base_state`, whose workload keeps Pebble's marker from run to run.
 
     `ops.testing` wipes the workload filesystem before each run, so the marker's folder is mounted.
@@ -211,7 +232,7 @@ def lasting_workload_state(base_state: State, tmp_path) -> State:
     container = dataclasses.replace(
         container,
         mounts={"marker": Mount(location=str(mount_at), source=marker_dir)},
-        execs=container.execs | {Exec(KILL_PEBBLE)},
+        execs={*container.execs, Exec(KILL_PEBBLE)},
     )
     with patch("src.charm.AlertmanagerCharm._trust_marker_path", str(mount_at / "trust-sha")):
         yield dataclasses.replace(base_state, containers=[container])

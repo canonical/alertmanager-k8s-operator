@@ -74,7 +74,7 @@ class _LogForwarder(LogForwarder):
     """`LogForwarder` that works around two Pebble limits with TLS Loki endpoints.
 
     Pebble keeps a log target's first URL and the CA pool it loaded at its first https request.
-    So targets are named after their URL, https targets wait until the workload has a CA, and 
+    So targets are named after their URL, https targets wait for a CA that is on its way, and
     Pebble is restarted if the CAs change after its first https request.
 
     ! Remove this class once these limits are fixed in the Pebble version that Juju provides.
@@ -86,11 +86,13 @@ class _LogForwarder(LogForwarder):
         *,
         container_name: str,
         ca_paths: Tuple[str, ...],
+        ca_relations: Tuple[str, ...],
         trust_marker_path: str,
         **kwargs,
     ):
         self._container_name = container_name
         self._ca_paths = ca_paths
+        self._ca_relations = ca_relations
         self._trust_marker_path = trust_marker_path
         super().__init__(charm, **kwargs)
 
@@ -106,13 +108,22 @@ class _LogForwarder(LogForwarder):
             files.extend(entry.path for entry in entries if entry.type == FileType.FILE)
         return files
 
+    def _ca_is_pending(self, container: Container) -> bool:
+        """Whether a CA is expected through a relation but is not in the workload yet.
+
+        Without such a relation, an https endpoint is verified against the system CAs only
+        (e.g. a Loki with a public CA), and there is nothing to wait for.
+        """
+        expects_ca = any(self._charm.model.relations[name] for name in self._ca_relations)
+        return expects_ca and not (container.can_connect() and self._ca_files(container))
+
     def _retrieve_endpoints_from_relation(self) -> dict:
         endpoints = super()._retrieve_endpoints_from_relation()
         # Only https endpoints need a CA, so look for one only if there is such an endpoint.
         https_units = [unit for unit, url in endpoints.items() if url.startswith("https://")]
         if https_units:
             container = self._charm.unit.get_container(self._container_name)
-            if not (container.can_connect() and self._ca_files(container)):
+            if self._ca_is_pending(container):
                 for unit in https_units:
                     logger.warning(
                         "Not forwarding logs to %s yet: the workload has no CA to verify it with",
@@ -282,6 +293,7 @@ class AlertmanagerCharm(CharmBase):
             relation_name="logging",
             container_name=self._container_name,
             ca_paths=(self._ca_cert_path, self._recv_ca_cert_folder_path),
+            ca_relations=("certificates", "receive-ca-cert"),
             trust_marker_path=self._trust_marker_path,
         )
         self.remote_configuration = RemoteConfigurationRequirer(self)
