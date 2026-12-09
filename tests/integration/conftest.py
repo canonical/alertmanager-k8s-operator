@@ -16,6 +16,7 @@ pytest_plugins = [
     "steps.clients",
     "steps.deployment",
     "steps.grafana",
+    "steps.log_forwarding_tls",
     "steps.relations",
     "steps.telemetry",
     "steps.tls",
