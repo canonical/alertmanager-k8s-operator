@@ -209,3 +209,32 @@ def test_received_cas_are_in_the_workload_before_the_trust_store_is_rebuilt(
     # THEN that CA was already in the workload when the trust store was last rebuilt
     assert trust_store_rebuilds, "the workload trust store was never rebuilt"
     assert RECEIVED_CA in trust_store_rebuilds[-1].values()
+
+
+def test_the_ca_is_written_to_the_workload_once(
+    context: Context, base_state: State, ca, certificates_relation, local_ca_dir
+):
+    # GIVEN a CA that has issued the charm a certificate over "certificates"
+    relation, private_key = certificates_relation
+    state_in = dataclasses.replace(
+        base_state, relations=[*base_state.relations, relation], secrets=[private_key]
+    )
+    ca_path = str(Path(local_ca_dir) / "cos-ca.crt")
+    ca_pushes: List[str] = []
+    real_push = ops.Container.push
+
+    def push_and_record(container: ops.Container, path, source, **kwargs):
+        if container.name == "alertmanager" and str(path) == ca_path:
+            ca_pushes.append(source)
+        return real_push(container, path, source, **kwargs)
+
+    # WHEN the charm gets the certificate
+    with patch.object(ops.Container, "push", push_and_record):
+        with context(context.on.relation_changed(relation), state_in) as mgr:
+            mgr.run()
+            manifest = mgr.charm._render_manifest().manifest
+
+    # THEN the CA is written to the workload once, not again with the rest of the config
+    _, ca_certificate = ca
+    assert ca_pushes == [str(ca_certificate)]
+    assert ca_path not in manifest
