@@ -4,14 +4,13 @@
 
 """A Juju charm for alertmanager."""
 
-import hashlib
 import logging
 import socket
 import subprocess
 from dataclasses import dataclass
 from pathlib import Path
 from types import SimpleNamespace
-from typing import Iterable, List, Optional, Tuple, cast
+from typing import List, Optional, Tuple, cast
 from urllib.parse import urlparse
 
 import ops_tracing
@@ -28,7 +27,7 @@ from charms.grafana_k8s.v0.grafana_dashboard import GrafanaDashboardProvider
 from charms.grafana_k8s.v1.grafana_source import GrafanaSourceProvider
 from charms.istio_beacon_k8s.v0.service_mesh import ServiceMeshConsumer, UnitPolicy
 from charms.karma_k8s.v0.karma_dashboard import KarmaProvider
-from charms.loki_k8s.v1.loki_push_api import LogForwarder
+from charms.loki_k8s.v1.loki_push_api import LogForwarder, watch_cas
 from charms.observability_libs.v0.kubernetes_compute_resources_patch import (
     K8sResourcePatchFailedEvent,
     KubernetesComputeResourcesPatch,
@@ -47,13 +46,12 @@ from ops.main import main
 from ops.model import (
     ActiveStatus,
     BlockedStatus,
-    Container,
     MaintenanceStatus,
     OpenedPort,
     Relation,
     WaitingStatus,
 )
-from ops.pebble import APIError, FileType, PathError, ProtocolError  # type: ignore
+from ops.pebble import PathError, ProtocolError  # type: ignore
 
 from alertmanager import (
     ConfigFileSystemState,
@@ -64,133 +62,6 @@ from alertmanager import (
 from config_builder import ConfigBuilder, ConfigError
 
 logger = logging.getLogger(__name__)
-
-
-def _uses_https(urls: Iterable[str]) -> bool:
-    return any(url.startswith("https://") for url in urls)
-
-
-class _LogForwarder(LogForwarder):
-    """`LogForwarder` that works around two Pebble limits with TLS Loki endpoints.
-
-    Pebble keeps a log target's first URL and the CA pool it loaded at its first https request.
-    So targets are named after their URL, https targets wait for a CA that is on its way, and
-    Pebble is restarted if the CAs change after its first https request.
-
-    ! Remove this class once these limits are fixed in the Pebble version that Juju provides.
-    """
-
-    def __init__(
-        self,
-        charm: CharmBase,
-        *,
-        container_name: str,
-        ca_paths: Tuple[str, ...],
-        ca_relations: Tuple[str, ...],
-        trust_marker_path: str,
-        **kwargs,
-    ):
-        self._container_name = container_name
-        self._ca_paths = ca_paths
-        self._ca_relations = ca_relations
-        self._trust_marker_path = trust_marker_path
-        super().__init__(charm, **kwargs)
-
-    def _ca_files(self, container: Container) -> List[str]:
-        """The CA files in the workload: one Pebble call per path, none if it does not exist."""
-        files: List[str] = []
-        for path in self._ca_paths:
-            try:
-                # For a file, this lists the file itself; for a folder, its entries.
-                entries = container.list_files(path)
-            except (PathError, APIError):
-                continue
-            files.extend(entry.path for entry in entries if entry.type == FileType.FILE)
-        return files
-
-    def _ca_is_pending(self, container: Container) -> bool:
-        """Whether a CA is expected through a relation but is not in the workload yet.
-
-        Without such a relation, an https endpoint is verified against the system CAs only
-        (e.g. a Loki with a public CA), and there is nothing to wait for.
-        """
-        expects_ca = any(self._charm.model.relations[name] for name in self._ca_relations)
-        return expects_ca and not (container.can_connect() and self._ca_files(container))
-
-    def _retrieve_endpoints_from_relation(self) -> dict:
-        endpoints = super()._retrieve_endpoints_from_relation()
-        # Only https endpoints need a CA, so look for one only if there is such an endpoint.
-        https_units = [unit for unit, url in endpoints.items() if url.startswith("https://")]
-        if https_units:
-            container = self._charm.unit.get_container(self._container_name)
-            if self._ca_is_pending(container):
-                for unit in https_units:
-                    logger.warning(
-                        "Not forwarding logs to %s yet: the workload has no CA to verify it with",
-                        unit,
-                    )
-                endpoints = {u: url for u, url in endpoints.items() if u not in https_units}
-        return {
-            f"{unit}-{hashlib.sha256(url.encode()).hexdigest()[:8]}": url
-            for unit, url in endpoints.items()
-        }
-
-    def _update_endpoints(self, container: Container, loki_endpoints: dict):
-        # The library calls this on its own events; `reconcile()` has already read the marker.
-        marker = (
-            self._read_trust_marker(container) if _uses_https(loki_endpoints.values()) else None
-        )
-        self._apply_endpoints(container, loki_endpoints, marker)
-
-    def _apply_endpoints(
-        self, container: Container, loki_endpoints: dict, trust_marker: Optional[str]
-    ):
-        """Apply the endpoints; `trust_marker` is the marker as read, if https is in use."""
-        super()._update_endpoints(container, loki_endpoints)
-        # From now on this Pebble may have made an https request, and so cached its CA pool.
-        if _uses_https(loki_endpoints.values()) and trust_marker is None:
-            container.push(self._trust_marker_path, self._trust_hash(container), make_dirs=True)
-
-    def _trust_hash(self, container: Container) -> str:
-        """Hash of the CAs that `update-ca-certificates` reads in the workload.
-
-        It covers the certificates' content only, sorted: the charm numbers the received CAs from
-        an unordered set, so the same CAs can come out under different file names between hooks.
-        """
-        certs = sorted(container.pull(path).read() for path in self._ca_files(container))
-        return hashlib.sha256("\0".join(certs).encode()).hexdigest()
-
-    def _read_trust_marker(self, container: Container) -> Optional[str]:
-        try:
-            return container.pull(self._trust_marker_path).read()
-        except PathError:
-            return None
-
-    def _restart_pebble(self, container: Container) -> None:
-        """Make Kubernetes restart the container, which starts a Pebble with a fresh CA pool."""
-        logger.warning("The CAs changed after Pebble's first https request: restarting Pebble")
-        try:
-            container.exec(["sh", "-c", "kill -TERM 1"], timeout=10).wait()
-        except Exception:
-            # Pebble may die before it replies; that is the expected outcome.
-            logger.debug("Pebble went away while being restarted", exc_info=True)
-
-    def reconcile(self) -> bool:
-        """Update the log targets of every reachable container to the current endpoints.
-
-        Returns whether it restarted Pebble, in which case the container is going away.
-        """
-        endpoints = self._retrieve_endpoints_from_relation()
-        forwarding_over_https = _uses_https(endpoints.values())
-        for container in self._charm.unit.containers.values():
-            if not container.can_connect():
-                continue
-            marker = self._read_trust_marker(container) if forwarding_over_https else None
-            if marker is not None and marker != self._trust_hash(container):
-                self._restart_pebble(container)
-                return True
-            self._apply_endpoints(container, endpoints, marker)
-        return False
 
 
 @dataclass
@@ -225,8 +96,6 @@ class AlertmanagerCharm(CharmBase):
     _key_path = "/etc/alertmanager/alertmanager.key.pem"
     _ca_cert_path = "/usr/local/share/ca-certificates/cos-ca.crt"
     _recv_ca_cert_folder_path = "/usr/local/share/ca-certificates/juju_receive-ca-cert"
-    # Lives and dies with the workload's CA store: both are wiped when the container restarts.
-    _trust_marker_path = str(Path(_ca_cert_path).with_name(".pebble-trust-sha"))
 
     def __init__(self, *args):
         super().__init__(*args)
@@ -288,14 +157,7 @@ class AlertmanagerCharm(CharmBase):
             ],
         )
         self.karma_provider = KarmaProvider(self, "karma-dashboard")
-        self._log_forwarding = _LogForwarder(
-            self,
-            relation_name="logging",
-            container_name=self._container_name,
-            ca_paths=(self._ca_cert_path, self._recv_ca_cert_folder_path),
-            ca_relations=("certificates", "receive-ca-cert"),
-            trust_marker_path=self._trust_marker_path,
-        )
+        self._log_forwarding = LogForwarder(self, relation_name="logging")
         self.remote_configuration = RemoteConfigurationRequirer(self)
 
         self.set_ports()
@@ -656,7 +518,7 @@ class AlertmanagerCharm(CharmBase):
 
         if update_ca_certs and self._update_ca_certs():
             # Pebble is going down; `pebble-ready` will bring the unit back up to date.
-            self.unit.status = MaintenanceStatus("Restarting Pebble to reload its CA trust store")
+            self.unit.status = MaintenanceStatus("Restarting Pebble to reload CA certificates")
             return
 
         # Make sure the external url is valid
@@ -767,8 +629,24 @@ class AlertmanagerCharm(CharmBase):
         # the config may need update. Calling the common hook to update.
         self._common_exit_hook()
 
+    def _restart_pebble(self) -> None:
+        """Restart the workload container, so that its Pebble loads a fresh CA pool.
+
+        Pebble is PID 1: Kubernetes restarts the container when it terminates.
+        """
+        try:
+            self.container.exec(["sh", "-c", "kill -TERM 1"], timeout=10).wait()
+        except Exception:
+            # Pebble dies before it can reply.
+            logger.debug("Pebble went away while being restarted", exc_info=True)
+
     def _update_ca_certs(self) -> bool:
-        """Install the CAs in the workload; return whether this restarted its Pebble."""
+        """Install the CAs in the workload; return whether this restarted its Pebble.
+
+        Pebble loads its CAs once, at its first https request: the log forwarding library tells
+        whether they changed after that, in which case Pebble is restarted. `pebble-ready`
+        follows and brings the unit up to date.
+        """
         ca_cert_path = Path(self._ca_cert_path)
         # Save the CA in the alertmanager container before update-ca-certificates runs below,
         # so it is in that container's trust store.
@@ -801,14 +679,16 @@ class AlertmanagerCharm(CharmBase):
             for i, cert in enumerate(ca_certs):
                 (recv_ca_folder / f"{i}.crt").write_text(cert)
 
-        # Workload container
-        self.container.exec(["update-ca-certificates", "--fresh"], timeout=30).wait()
         # Charm container
         subprocess.run(["update-ca-certificates", "--fresh"], check=True)
+        # Workload container
+        with watch_cas(self.container) as cas:
+            self.container.exec(["update-ca-certificates", "--fresh"], timeout=30).wait()
 
-        # The workload now trusts (or no longer trusts) these CAs: forward to https endpoints
-        # only now, see `_LogForwarder`. This restarts Pebble if it has a stale trust store.
-        return self._log_forwarding.reconcile()
+        if cas.pebble_restart_required:
+            self._restart_pebble()
+            return True
+        return False
 
     def _get_peer_hostnames(self, include_this_unit=True) -> List[str]:
         """Returns a list of the hostnames of the peer units.
