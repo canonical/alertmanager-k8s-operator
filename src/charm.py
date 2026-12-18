@@ -371,7 +371,8 @@ class AlertmanagerCharm(CharmBase):
         if not self.alertmanager_workload.is_ready:
             event.fail("Container not ready")
 
-        filepaths = self._render_manifest().manifest.keys()
+        # The CA isn't in the manifest, because _update_ca_certs manages it, so add it here.
+        filepaths = [*self._render_manifest().manifest.keys(), self._ca_cert_path]
 
         try:
             results = [
@@ -477,7 +478,8 @@ class AlertmanagerCharm(CharmBase):
                 self._amtool_config_path: config_suite.amtool,
                 self._server_cert_path: tls_config.server_cert if tls_config else None,
                 self._key_path: tls_config.private_key if tls_config else None,
-                self._ca_cert_path: tls_config.ca_cert if tls_config else None,
+                # The CA isn't here: _update_ca_certs writes or removes it, before it rebuilds the
+                # trust store.
             }
         )
 
