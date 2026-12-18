@@ -27,7 +27,7 @@ from charms.certificate_transfer_interface.v1.certificate_transfer import (
 from charms.grafana_k8s.v0.grafana_dashboard import GrafanaDashboardProvider
 from charms.grafana_k8s.v1.grafana_source import GrafanaSourceProvider
 from charms.karma_k8s.v0.karma_dashboard import KarmaProvider
-from charms.loki_k8s.v1.loki_push_api import LogForwarder
+from charms.loki_k8s.v1.loki_push_api import LogForwarder, watch_cas
 from charms.observability_libs.v0.kubernetes_compute_resources_patch import (
     K8sResourcePatchFailedEvent,
     KubernetesComputeResourcesPatch,
@@ -516,8 +516,10 @@ class AlertmanagerCharm(CharmBase):
             self.unit.status = MaintenanceStatus("Waiting for pod startup to complete")
             return
 
-        if update_ca_certs:
-            self._update_ca_certs()
+        if update_ca_certs and self._update_ca_certs():
+            # Pebble is going down; `pebble-ready` will bring the unit back up to date.
+            self.unit.status = MaintenanceStatus("Restarting Pebble to reload CA certificates")
+            return
 
         # Make sure the external url is valid
         if external_url := self._external_url:
@@ -627,7 +629,24 @@ class AlertmanagerCharm(CharmBase):
         # the config may need update. Calling the common hook to update.
         self._common_exit_hook()
 
-    def _update_ca_certs(self):
+    def _restart_pebble(self) -> None:
+        """Restart the workload container, so that its Pebble loads a fresh CA pool.
+
+        Pebble is PID 1: Kubernetes restarts the container when it terminates.
+        """
+        try:
+            self.container.exec(["sh", "-c", "kill -TERM 1"], timeout=10).wait()
+        except Exception:
+            # Pebble dies before it can reply.
+            logger.debug("Pebble went away while being restarted", exc_info=True)
+
+    def _update_ca_certs(self) -> bool:
+        """Install the CAs in the workload; return whether this restarted its Pebble.
+
+        Pebble loads its CAs once, at its first https request: the log forwarding library tells
+        whether they changed after that, in which case Pebble is restarted. `pebble-ready`
+        follows and brings the unit up to date.
+        """
         ca_cert_path = Path(self._ca_cert_path)
         # Save the CA in the alertmanager container before update-ca-certificates runs below,
         # so it is in that container's trust store.
@@ -660,10 +679,16 @@ class AlertmanagerCharm(CharmBase):
             for i, cert in enumerate(ca_certs):
                 (recv_ca_folder / f"{i}.crt").write_text(cert)
 
-        # Workload container
-        self.container.exec(["update-ca-certificates", "--fresh"], timeout=30).wait()
         # Charm container
         subprocess.run(["update-ca-certificates", "--fresh"], check=True)
+        # Workload container
+        with watch_cas(self.container) as cas:
+            self.container.exec(["update-ca-certificates", "--fresh"], timeout=30).wait()
+
+        if cas.pebble_restart_required:
+            self._restart_pebble()
+            return True
+        return False
 
     def _get_peer_hostnames(self, include_this_unit=True) -> List[str]:
         """Returns a list of the hostnames of the peer units.
@@ -691,7 +716,6 @@ class AlertmanagerCharm(CharmBase):
         if not self.workload_tracing.is_ready():
             return None
         return self.workload_tracing.get_endpoint("otlp_http")
-
 
     @property
     def _tls_config(self) -> Optional[TLSConfig]:
